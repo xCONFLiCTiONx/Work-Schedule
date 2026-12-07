@@ -1,0 +1,32 @@
+# Gradle & Android Studio
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+.cxx/
+captures/
+.externalNativeBuild/
+
+# Build outputs & installers
+*.apk
+*.aab
+*.ap_
+*.dex
+*-Setup.exe
+
+# Secrets, keys, local configs
+.env*
+*.jks
+*.keystore
+*.pfx
+*.key
+settings.json
+*.db
+*.db-shm
+*.db-wal
+*.log
+Backups/
+Downloads/
+Logs/
