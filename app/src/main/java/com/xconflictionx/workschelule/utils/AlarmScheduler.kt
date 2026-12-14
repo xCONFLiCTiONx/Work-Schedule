@@ -1,10 +1,13 @@
 package com.xconflictionx.workschelule.utils
 
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Log
+import com.xconflictionx.workschelule.MainActivity
 import com.xconflictionx.workschelule.data.CustomAlarmEntity
 import com.xconflictionx.workschelule.data.ReminderEntity
 import com.xconflictionx.workschelule.data.ReminderType
@@ -46,37 +49,24 @@ class AlarmScheduler(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val showIntent = createShowAppPendingIntent()
         try {
             alarmManager.setAlarmClock(
-                AlarmManager.AlarmClockInfo(triggerAtMillis, pendingIntent),
+                AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
                 pendingIntent
             )
         } catch (e: SecurityException) {
             Log.e(TAG, "Failed to schedule shift alarm: exact alarm permission missing", e)
         }
 
-        val preAlarmTime = triggerAtMillis - PRE_ALARM_LEAD_MS
-        if (preAlarmTime > now) {
-            val preIntent = Intent(context, AlarmReceiver::class.java).apply {
-                putExtra(EXTRA_TITLE, "Work")
-                putExtra(EXTRA_SHIFT_ID, shiftId)
-                putExtra(EXTRA_IS_PRE_ALARM, true)
-                putExtra(EXTRA_ALARM_TIME, triggerAtMillis)
-                putExtra(EXTRA_SNOOZE_ENABLED, true)
-            }
-            val prePendingIntent = PendingIntent.getBroadcast(
-                context,
-                shiftId.hashCode() + PRE_ALARM_SHIFT_OFFSET,
-                preIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            alarmManager.setWindow(
-                AlarmManager.RTC_WAKEUP,
-                preAlarmTime,
-                PRE_ALARM_WINDOW_MS,
-                prePendingIntent
-            )
-        }
+        schedulePreAlarm(
+            title = "Work",
+            shiftId = shiftId,
+            customAlarmId = -1,
+            triggerAtMillis = triggerAtMillis,
+            snoozeEnabled = true,
+            preReqCode = shiftId.hashCode() + PRE_ALARM_SHIFT_OFFSET
+        )
     }
 
     fun cancelShiftAlarm(shiftId: String) {
@@ -102,6 +92,9 @@ class AlarmScheduler(private val context: Context) {
             alarmManager.cancel(prePi)
             prePi.cancel()
         }
+
+        context.getSystemService(NotificationManager::class.java)
+            .cancel(shiftNotificationId(shiftId))
     }
 
     fun scheduleCustomAlarm(alarm: CustomAlarmEntity, afterMillis: Long = System.currentTimeMillis()) {
@@ -138,37 +131,24 @@ class AlarmScheduler(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val showIntent = createShowAppPendingIntent()
         try {
             alarmManager.setAlarmClock(
-                AlarmManager.AlarmClockInfo(triggerAtMillis, pendingIntent),
+                AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
                 pendingIntent
             )
         } catch (e: SecurityException) {
             Log.e(TAG, "Failed to schedule custom alarm: exact alarm permission missing", e)
         }
 
-        val preAlarmTime = triggerAtMillis - PRE_ALARM_LEAD_MS
-        if (preAlarmTime > System.currentTimeMillis()) {
-            val preIntent = Intent(context, AlarmReceiver::class.java).apply {
-                putExtra(EXTRA_TITLE, alarm.label)
-                putExtra(EXTRA_CUSTOM_ALARM_ID, alarm.id)
-                putExtra(EXTRA_IS_PRE_ALARM, true)
-                putExtra(EXTRA_ALARM_TIME, triggerAtMillis)
-                putExtra(EXTRA_SNOOZE_ENABLED, alarm.isSnoozeEnabled)
-            }
-            val prePendingIntent = PendingIntent.getBroadcast(
-                context,
-                alarm.id + PRE_ALARM_CUSTOM_OFFSET,
-                preIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            alarmManager.setWindow(
-                AlarmManager.RTC_WAKEUP,
-                preAlarmTime,
-                PRE_ALARM_WINDOW_MS,
-                prePendingIntent
-            )
-        }
+        schedulePreAlarm(
+            title = alarm.label,
+            shiftId = null,
+            customAlarmId = alarm.id,
+            triggerAtMillis = triggerAtMillis,
+            snoozeEnabled = alarm.isSnoozeEnabled,
+            preReqCode = alarm.id + PRE_ALARM_CUSTOM_OFFSET
+        )
     }
 
     fun cancelCustomAlarm(alarmId: Int) {
@@ -194,6 +174,120 @@ class AlarmScheduler(private val context: Context) {
             alarmManager.cancel(prePi)
             prePi.cancel()
         }
+
+        context.getSystemService(NotificationManager::class.java)
+            .cancel(customAlarmNotificationId(alarmId))
+    }
+
+    fun cancelSnooze(shiftId: String?, customAlarmId: Int) {
+        val reqCode = when {
+            shiftId != null -> shiftId.hashCode() + SNOOZE_SHIFT_OFFSET
+            customAlarmId != -1 -> customAlarmId + SNOOZE_CUSTOM_OFFSET
+            else -> return
+        }
+        val intent = Intent(context, AlarmReceiver::class.java)
+        val snoozePi = PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (snoozePi != null) {
+            alarmManager.cancel(snoozePi)
+            snoozePi.cancel()
+        }
+        val baseId = shiftId?.let(::shiftNotificationId) ?: customAlarmNotificationId(customAlarmId)
+        context.getSystemService(NotificationManager::class.java).cancel(baseId + 8_000_000)
+    }
+
+    private fun schedulePreAlarm(
+        title: String,
+        shiftId: String?,
+        customAlarmId: Int,
+        triggerAtMillis: Long,
+        snoozeEnabled: Boolean,
+        preReqCode: Int
+    ) {
+        val now = System.currentTimeMillis()
+        val preAlarmTime = triggerAtMillis - PRE_ALARM_LEAD_MS
+        val preIntent = Intent(context, AlarmReceiver::class.java).apply {
+            putExtra(EXTRA_TITLE, title)
+            if (shiftId != null) putExtra(EXTRA_SHIFT_ID, shiftId)
+            if (customAlarmId != -1) putExtra(EXTRA_CUSTOM_ALARM_ID, customAlarmId)
+            putExtra(EXTRA_IS_PRE_ALARM, true)
+            putExtra(EXTRA_ALARM_TIME, triggerAtMillis)
+            putExtra(EXTRA_SNOOZE_ENABLED, snoozeEnabled)
+        }
+        val notifId = when {
+            shiftId != null -> shiftNotificationId(shiftId)
+            customAlarmId != -1 -> customAlarmNotificationId(customAlarmId)
+            else -> null
+        }
+
+        if (preAlarmTime > now) {
+            if (notifId != null) {
+                context.getSystemService(NotificationManager::class.java).cancel(notifId)
+            }
+            val prePendingIntent = PendingIntent.getBroadcast(
+                context,
+                preReqCode,
+                preIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms()
+            try {
+                if (canExact) {
+                    alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        preAlarmTime,
+                        prePendingIntent
+                    )
+                } else {
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        preAlarmTime,
+                        prePendingIntent
+                    )
+                }
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Exact alarm unavailable for pre-alarm, falling back to setAndAllowWhileIdle", e)
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    preAlarmTime,
+                    prePendingIntent
+                )
+            }
+        } else if (triggerAtMillis > now) {
+            val existingPrePi = PendingIntent.getBroadcast(
+                context,
+                preReqCode,
+                Intent(context, AlarmReceiver::class.java),
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (existingPrePi != null) {
+                alarmManager.cancel(existingPrePi)
+                existingPrePi.cancel()
+            }
+            AlarmReceiver.showPreAlarmNotification(
+                context = context,
+                title = title,
+                shiftId = shiftId,
+                customAlarmId = customAlarmId,
+                alarmTimeMillis = triggerAtMillis
+            )
+        }
+    }
+
+    private fun createShowAppPendingIntent(): PendingIntent {
+        val showAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            SHOW_APP_REQ_CODE,
+            showAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     fun scheduleReminder(reminder: ReminderEntity) {
@@ -214,9 +308,10 @@ class AlarmScheduler(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val showIntent = createShowAppPendingIntent()
         try {
             alarmManager.setAlarmClock(
-                AlarmManager.AlarmClockInfo(triggerAtMillis, pendingIntent),
+                AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent),
                 pendingIntent
             )
             Log.d(TAG, "Scheduled reminder: ${reminder.label} at $triggerAtMillis")
@@ -242,11 +337,17 @@ class AlarmScheduler(private val context: Context) {
     companion object {
         private const val TAG = "AlarmScheduler"
         const val PRE_ALARM_LEAD_MS = 3_600_000L // 1 hour
-        const val PRE_ALARM_WINDOW_MS = 600_000L // 10 minutes
+        const val PRE_ALARM_WINDOW_MS = 600_000L // 10 minutes (legacy constant)
         const val PRE_ALARM_SHIFT_OFFSET = 500_000
+        const val SNOOZE_SHIFT_OFFSET = 600_000
         const val CUSTOM_ALARM_REQ_OFFSET = 1_000_000
         const val PRE_ALARM_CUSTOM_OFFSET = 1_500_000
+        const val SNOOZE_CUSTOM_OFFSET = 1_600_000
         const val REMINDER_REQ_OFFSET = 2_000_000
+        const val SHOW_APP_REQ_CODE = 9_900_000
+
+        fun shiftNotificationId(shiftId: String): Int = shiftId.hashCode()
+        fun customAlarmNotificationId(customAlarmId: Int): Int = customAlarmId + CUSTOM_ALARM_REQ_OFFSET
 
         const val EXTRA_TITLE = "EXTRA_TITLE"
         const val EXTRA_SHIFT_ID = "EXTRA_SHIFT_ID"

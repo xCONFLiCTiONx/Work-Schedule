@@ -3,18 +3,14 @@ package com.xconflictionx.workschelule.data
 import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingWorkPolicy
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.xconflictionx.workschelule.utils.AlarmScheduler
+import com.xconflictionx.workschelule.utils.DailySyncScheduler
 import com.xconflictionx.workschelule.utils.DismissedAlarmStore
 import kotlinx.coroutines.flow.first
-import java.time.Duration
-import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
-import java.util.concurrent.TimeUnit
 
 class SyncWorker(
     context: Context,
@@ -27,9 +23,23 @@ class SyncWorker(
     private val prefs = PreferencesManager(context)
 
     override suspend fun doWork(): Result {
+        val isBackgroundSync = inputData.getBoolean(KEY_IS_BACKGROUND_SYNC, false)
+        val onlyIfOverdue = inputData.getBoolean(KEY_ONLY_IF_OVERDUE, false)
+
         val icsLink = prefs.icsLinkFlow.first()?.trim().orEmpty()
         if (icsLink.isBlank()) {
             Log.d(TAG, "No ICS link configured, skipping sync")
+            DailySyncScheduler.cancelDailySync(applicationContext)
+            return Result.success()
+        }
+
+        val syncHour = prefs.syncTimeHourFlow.first()
+        val syncMinute = prefs.syncTimeMinuteFlow.first()
+        val lastSyncMillis = prefs.lastSyncTimeMillisFlow.first()
+
+        if (onlyIfOverdue && !DailySyncScheduler.isDailySyncOverdue(syncHour, syncMinute, lastSyncMillis)) {
+            Log.d(TAG, "Daily sync already completed recently, skipping backup run")
+            DailySyncScheduler.scheduleDailySync(applicationContext, syncHour, syncMinute)
             return Result.success()
         }
 
@@ -105,41 +115,47 @@ class SyncWorker(
             }
             database.shiftDao().deletePastShifts(now)
 
-            // Schedule next daily sync
-            scheduleNextDailySync(applicationContext, prefs)
+            // Record sync success & schedule next daily sync
+            prefs.recordSyncSuccess(now)
+            DailySyncScheduler.scheduleDailySync(
+                context = applicationContext,
+                syncHour = syncHour,
+                syncMinute = syncMinute,
+                minLeadSeconds = if (isBackgroundSync) 120L else 0L
+            )
 
             Result.success()
         } catch (e: Exception) {
             Log.e(TAG, "Sync failed", e)
-            Result.failure(
-                androidx.work.workDataOf("error" to (e.message ?: "Calendar sync failed"))
-            )
+            val message = e.message ?: "Calendar sync failed"
+            runCatching { prefs.recordSyncFailure(message) }
+            runCatching {
+                DailySyncScheduler.scheduleDailySync(
+                    context = applicationContext,
+                    syncHour = syncHour,
+                    syncMinute = syncMinute,
+                    minLeadSeconds = 120L
+                )
+            }
+            if (isBackgroundSync && runAttemptCount < MAX_BACKGROUND_RETRIES) {
+                Result.retry()
+            } else {
+                Result.failure(workDataOf("error" to message))
+            }
         }
     }
 
     companion object {
         private const val TAG = "SyncWorker"
         const val DAILY_SYNC_WORK_NAME = "daily_calendar_sync"
+        const val KEY_IS_BACKGROUND_SYNC = "is_background_sync"
+        const val KEY_ONLY_IF_OVERDUE = "only_if_overdue"
+        const val MAX_BACKGROUND_RETRIES = 4
 
         suspend fun scheduleNextDailySync(context: Context, prefs: PreferencesManager) {
             val syncHour = prefs.syncTimeHourFlow.first()
             val syncMinute = prefs.syncTimeMinuteFlow.first()
-            val now = LocalDateTime.now()
-            var nextRun = now.withHour(syncHour).withMinute(syncMinute).withSecond(0).withNano(0)
-            if (!nextRun.isAfter(now)) {
-                nextRun = nextRun.plusDays(1)
-            }
-            val delayMillis = Duration.between(now, nextRun).toMillis().coerceAtLeast(60_000L)
-
-            val request = OneTimeWorkRequestBuilder<SyncWorker>()
-                .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
-                .build()
-
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                DAILY_SYNC_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
-                request
-            )
+            DailySyncScheduler.scheduleDailySync(context, syncHour, syncMinute)
         }
     }
 }

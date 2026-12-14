@@ -21,7 +21,10 @@ class HarriParser {
 
     suspend fun fetchAndParse(icsUrl: String): List<Shift> = withContext(Dispatchers.IO) {
         val normalizedUrl = normalizeCalendarUrl(icsUrl)
-        val request = Request.Builder().url(normalizedUrl).build()
+        val request = Request.Builder()
+            .url(normalizedUrl)
+            .header("Cache-Control", "no-cache")
+            .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("HTTP ${response.code}: Failed to fetch calendar")

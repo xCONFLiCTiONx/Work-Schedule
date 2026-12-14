@@ -1,7 +1,10 @@
 package com.xconflictionx.workschelule
 
 import com.xconflictionx.workschelule.data.CustomAlarmEntity
+import com.xconflictionx.workschelule.utils.AlarmReceiver
 import com.xconflictionx.workschelule.utils.AlarmScheduler
+import com.xconflictionx.workschelule.utils.DailySyncScheduler
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,5 +39,27 @@ class AlarmSchedulerTest {
         val nextTrigger = AlarmScheduler.calculateNextTriggerTime(alarm, firstTrigger!! + 60_000L)
         assertNotNull(nextTrigger)
         assertTrue(nextTrigger!! > firstTrigger + 12L * 60L * 60L * 1000L)
+    }
+
+    @Test
+    fun preAlarmLeadIsExactlyOneHour() {
+        assertEquals(3_600_000L, AlarmScheduler.PRE_ALARM_LEAD_MS)
+    }
+
+    @Test
+    fun requestCodeOffsetsAreAllDistinct() {
+        val offsets = listOf(
+            0,
+            AlarmScheduler.PRE_ALARM_SHIFT_OFFSET,
+            AlarmScheduler.SNOOZE_SHIFT_OFFSET,
+            AlarmScheduler.CUSTOM_ALARM_REQ_OFFSET,
+            AlarmScheduler.PRE_ALARM_CUSTOM_OFFSET,
+            AlarmScheduler.SNOOZE_CUSTOM_OFFSET,
+            AlarmScheduler.REMINDER_REQ_OFFSET,
+            AlarmReceiver.PRE_ALARM_DISMISS_REQ_OFFSET,
+            DailySyncScheduler.DAILY_SYNC_REQ_CODE,
+            AlarmScheduler.SHOW_APP_REQ_CODE
+        )
+        assertEquals(offsets.size, offsets.toSet().size)
     }
 }

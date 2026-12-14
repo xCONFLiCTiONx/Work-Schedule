@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +22,8 @@ class PreferencesManager(private val context: Context) {
         val MAX_START_TIME_MINUTE = intPreferencesKey("max_start_time_minute")
         val SYNC_TIME_HOUR = intPreferencesKey("sync_time_hour")
         val SYNC_TIME_MINUTE = intPreferencesKey("sync_time_minute")
+        val LAST_SYNC_TIME_MILLIS = longPreferencesKey("last_sync_time_millis")
+        val LAST_SYNC_ERROR = stringPreferencesKey("last_sync_error")
         val ALARM_SOUND_URI = stringPreferencesKey("alarm_sound_uri")
         val ALARM_SOUND_NAME = stringPreferencesKey("alarm_sound_name")
         val VIBRATION_ENABLED = booleanPreferencesKey("vibration_enabled")
@@ -39,6 +42,8 @@ class PreferencesManager(private val context: Context) {
     val maxStartTimeMinuteFlow: Flow<Int> = context.dataStore.data.map { it[MAX_START_TIME_MINUTE] ?: 0 }
     val syncTimeHourFlow: Flow<Int> = context.dataStore.data.map { it[SYNC_TIME_HOUR] ?: 8 }
     val syncTimeMinuteFlow: Flow<Int> = context.dataStore.data.map { it[SYNC_TIME_MINUTE] ?: 0 }
+    val lastSyncTimeMillisFlow: Flow<Long> = context.dataStore.data.map { it[LAST_SYNC_TIME_MILLIS] ?: 0L }
+    val lastSyncErrorFlow: Flow<String?> = context.dataStore.data.map { it[LAST_SYNC_ERROR] }
     val alarmSoundUriFlow: Flow<String?> = context.dataStore.data.map { it[ALARM_SOUND_URI] }
     val alarmSoundNameFlow: Flow<String> = context.dataStore.data.map { it[ALARM_SOUND_NAME] ?: "Default Tone" }
     val vibrationEnabledFlow: Flow<Boolean> = context.dataStore.data.map { it[VIBRATION_ENABLED] ?: false }
@@ -69,6 +74,19 @@ class PreferencesManager(private val context: Context) {
         context.dataStore.edit {
             it[SYNC_TIME_HOUR] = hour
             it[SYNC_TIME_MINUTE] = minute
+        }
+    }
+
+    suspend fun recordSyncSuccess(timestampMillis: Long) {
+        context.dataStore.edit {
+            it[LAST_SYNC_TIME_MILLIS] = timestampMillis
+            it.remove(LAST_SYNC_ERROR)
+        }
+    }
+
+    suspend fun recordSyncFailure(error: String) {
+        context.dataStore.edit {
+            it[LAST_SYNC_ERROR] = error
         }
     }
 

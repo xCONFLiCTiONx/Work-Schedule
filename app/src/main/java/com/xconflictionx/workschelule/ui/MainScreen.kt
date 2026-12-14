@@ -79,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -86,6 +87,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xconflictionx.workschelule.MainViewModel
 import com.xconflictionx.workschelule.data.CustomAlarmEntity
 import com.xconflictionx.workschelule.data.ShiftEntity
+import com.xconflictionx.workschelule.utils.DailySyncScheduler
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -111,8 +113,9 @@ fun MainScreen(viewModel: MainViewModel) {
     }
     var hasNotificationPermission by remember {
         mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
         )
     }
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
@@ -154,8 +157,9 @@ fun MainScreen(viewModel: MainViewModel) {
                 hasExactAlarm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
                 } else true
-                hasNotificationPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                hasNotificationPermission = NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
                 hasOverlayPermission = Settings.canDrawOverlays(context)
                 isIgnoringBattery = context.getSystemService(PowerManager::class.java)
                     .isIgnoringBatteryOptimizations(context.packageName)
@@ -271,6 +275,7 @@ private fun ScheduleTab(
     val shifts by viewModel.shifts.collectAsState(initial = emptyList())
     val customAlarms by viewModel.customAlarms.collectAsState(initial = emptyList())
     val isSyncing by viewModel.isSyncing.collectAsState()
+    val lastSyncTimeMillis by viewModel.lastSyncTimeMillis.collectAsState()
 
     val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm a") }
     val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM dd") }
@@ -295,7 +300,16 @@ private fun ScheduleTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Schedule", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Column {
+                    Text("Schedule", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    if (lastSyncTimeMillis > 0L) {
+                        Text(
+                            text = "Last synced: ${formatSyncTimestamp(lastSyncTimeMillis, timeFormatter, dateFormatter)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 if (isSyncing) {
                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                 } else {
@@ -706,10 +720,13 @@ private fun SettingsTab(
 ) {
     val context = LocalContext.current
     val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm a") }
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM dd") }
 
     val savedIcsLink by viewModel.icsLink.collectAsState()
     var icsInput by remember(savedIcsLink) { mutableStateOf(savedIcsLink) }
     val syncError by viewModel.syncError.collectAsState()
+    val lastSyncTimeMillis by viewModel.lastSyncTimeMillis.collectAsState()
+    val lastSyncError by viewModel.lastSyncError.collectAsState()
     val alarmOffsetMinutes by viewModel.alarmOffsetMinutes.collectAsState()
     val maxStartHour by viewModel.maxStartTimeHour.collectAsState()
     val maxStartMinute by viewModel.maxStartTimeMinute.collectAsState()
@@ -798,6 +815,22 @@ private fun SettingsTab(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
+                val lastSyncedText = if (lastSyncTimeMillis > 0L) {
+                    "Last synced: ${formatSyncTimestamp(lastSyncTimeMillis, timeFormatter, dateFormatter)}"
+                } else {
+                    "Last synced: Not synced yet"
+                }
+                val nextSyncMillis = DailySyncScheduler.calculateNextSyncTimeMillis(syncHour, syncMinute)
+                val nextSyncLocal = LocalDateTime.ofInstant(
+                    Instant.ofEpochMilli(nextSyncMillis),
+                    ZoneId.systemDefault()
+                )
+                val nextDayLabel = if (nextSyncLocal.toLocalDate() == LocalDate.now()) "Today" else "Tomorrow"
+                Text(
+                    text = "$lastSyncedText\nNext auto-sync: $nextDayLabel at ${timeFormatter.format(nextSyncLocal.toLocalTime())}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             OutlinedTextField(
                 value = icsInput,
@@ -812,9 +845,10 @@ private fun SettingsTab(
             ) {
                 Text("Save & Sync")
             }
-            if (!syncError.isNullOrBlank()) {
+            val displayedError = syncError ?: lastSyncError
+            if (!displayedError.isNullOrBlank()) {
                 Text(
-                    text = syncError!!,
+                    text = displayedError,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -828,7 +862,7 @@ private fun SettingsTab(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Daily Sync Time", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "Sync calendar every day at:",
+                        "Automatically pull schedule every day at:",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1079,4 +1113,19 @@ private fun PermissionCard(
             }
         }
     }
+}
+
+private fun formatSyncTimestamp(
+    timestampMillis: Long,
+    timeFormatter: DateTimeFormatter,
+    dateFormatter: DateTimeFormatter
+): String {
+    val ldt = LocalDateTime.ofInstant(Instant.ofEpochMilli(timestampMillis), ZoneId.systemDefault())
+    val today = LocalDate.now()
+    val dateLabel = when (ldt.toLocalDate()) {
+        today -> "Today"
+        today.minusDays(1) -> "Yesterday"
+        else -> dateFormatter.format(ldt.toLocalDate())
+    }
+    return "$dateLabel, ${timeFormatter.format(ldt.toLocalTime())}"
 }

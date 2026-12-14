@@ -16,11 +16,13 @@ import com.xconflictionx.workschelule.data.ShiftEntity
 import com.xconflictionx.workschelule.data.SyncWorker
 import com.xconflictionx.workschelule.utils.AlarmReceiver
 import com.xconflictionx.workschelule.utils.AlarmScheduler
+import com.xconflictionx.workschelule.utils.DailySyncScheduler
 import com.xconflictionx.workschelule.utils.DismissedAlarmStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -97,6 +99,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _snoozeDurationMinutes = MutableStateFlow(5)
     val snoozeDurationMinutes: StateFlow<Int> = _snoozeDurationMinutes.asStateFlow()
 
+    private val _lastSyncTimeMillis = MutableStateFlow(0L)
+    val lastSyncTimeMillis: StateFlow<Long> = _lastSyncTimeMillis.asStateFlow()
+
+    private val _lastSyncError = MutableStateFlow<String?>(null)
+    val lastSyncError: StateFlow<String?> = _lastSyncError.asStateFlow()
+
     init {
         viewModelScope.launch { prefs.icsLinkFlow.collect { _icsLink.value = it.orEmpty() } }
         viewModelScope.launch { prefs.alarmOffsetMinutesFlow.collect { _alarmOffsetMinutes.value = it } }
@@ -114,6 +122,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefs.silentEndHourFlow.collect { _silentEndHour.value = it } }
         viewModelScope.launch { prefs.silentEndMinuteFlow.collect { _silentEndMinute.value = it } }
         viewModelScope.launch { prefs.snoozeDurationMinutesFlow.collect { _snoozeDurationMinutes.value = it } }
+        viewModelScope.launch { prefs.lastSyncTimeMillisFlow.collect { _lastSyncTimeMillis.value = it } }
+        viewModelScope.launch { prefs.lastSyncErrorFlow.collect { _lastSyncError.value = it } }
         viewModelScope.launch {
             workManager.getWorkInfosForUniqueWorkFlow("manual_sync").collect { infos ->
                 _isSyncing.value = infos.any {
@@ -124,6 +134,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     WorkInfo.State.FAILED -> latest.outputData.getString("error") ?: "Calendar sync failed"
                     WorkInfo.State.SUCCEEDED, WorkInfo.State.RUNNING -> null
                     else -> _syncError.value
+                }
+            }
+        }
+        viewModelScope.launch {
+            val savedLink = prefs.icsLinkFlow.first()?.trim().orEmpty()
+            val syncHour = prefs.syncTimeHourFlow.first()
+            val syncMinute = prefs.syncTimeMinuteFlow.first()
+            val lastSync = prefs.lastSyncTimeMillisFlow.first()
+            if (savedLink.isNotBlank()) {
+                DailySyncScheduler.scheduleDailySync(getApplication(), syncHour, syncMinute)
+                if (DailySyncScheduler.isDailySyncOverdue(syncHour, syncMinute, lastSync)) {
+                    DailySyncScheduler.enqueueBackgroundSyncNow(getApplication())
+                }
+            }
+
+            val now = System.currentTimeMillis()
+            shiftDao.getAllShiftsOnce().forEach { shift ->
+                val alarmTime = shift.alarmScheduledTimeMillis
+                if (alarmTime != null && alarmTime > now && !DismissedAlarmStore.isShiftDismissed(getApplication(), shift.uid)) {
+                    alarmScheduler.scheduleShiftAlarmById(shift.uid, alarmTime)
                 }
             }
         }
@@ -141,7 +171,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _syncError.value = null
             prefs.setIcsLink(normalized)
-            triggerManualSync()
+            if (normalized.isBlank()) {
+                DailySyncScheduler.cancelDailySync(getApplication())
+            } else {
+                DailySyncScheduler.scheduleDailySync(
+                    getApplication(),
+                    _syncTimeHour.value,
+                    _syncTimeMinute.value
+                )
+                triggerManualSync()
+            }
         }
     }
 
@@ -169,7 +208,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSyncTime(hour: Int, minute: Int) {
         viewModelScope.launch {
             prefs.setSyncTime(hour, minute)
-            SyncWorker.scheduleNextDailySync(getApplication(), prefs)
+            if (_icsLink.value.isNotBlank()) {
+                DailySyncScheduler.scheduleDailySync(getApplication(), hour, minute)
+            }
         }
     }
 
@@ -221,6 +262,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 DismissedAlarmStore.markShiftDismissed(getApplication(), shift.uid, existingAlarm)
                 shiftDao.dismissShiftAlarm(shift.uid)
                 alarmScheduler.cancelShiftAlarm(shift.uid)
+                alarmScheduler.cancelSnooze(shift.uid, -1)
             }
         }
     }
@@ -284,6 +326,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 alarmScheduler.scheduleCustomAlarm(updated)
             } else {
                 alarmScheduler.cancelCustomAlarm(alarm.id)
+                alarmScheduler.cancelSnooze(null, alarm.id)
             }
         }
     }
@@ -291,6 +334,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteCustomAlarm(alarm: CustomAlarmEntity) {
         viewModelScope.launch {
             alarmScheduler.cancelCustomAlarm(alarm.id)
+            alarmScheduler.cancelSnooze(null, alarm.id)
             DismissedAlarmStore.clearCustomAlarmDismissed(getApplication(), alarm.id)
             customAlarmDao.deleteCustomAlarm(alarm)
         }
@@ -303,7 +347,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 DismissedAlarmStore.markShiftDismissed(app, shiftId, System.currentTimeMillis())
                 shiftDao.dismissShiftAlarm(shiftId)
                 alarmScheduler.cancelShiftAlarm(shiftId)
+                alarmScheduler.cancelSnooze(shiftId, -1)
             } else if (customAlarmId != null) {
+                alarmScheduler.cancelSnooze(null, customAlarmId)
                 val alarm = customAlarmDao.getCustomAlarmById(customAlarmId)
                 if (alarm != null) {
                     if (alarm.daysOfWeek.isEmpty()) {

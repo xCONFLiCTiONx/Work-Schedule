@@ -30,6 +30,34 @@ class AlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
+
+        // 0. Handle exact daily calendar sync alarm
+        if (action == ACTION_DAILY_SYNC) {
+            val pendingResult = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val prefs = PreferencesManager(context)
+                    val icsLink = prefs.icsLinkFlow.first()?.trim().orEmpty()
+                    if (icsLink.isNotBlank()) {
+                        val syncHour = prefs.syncTimeHourFlow.first()
+                        val syncMinute = prefs.syncTimeMinuteFlow.first()
+                        DailySyncScheduler.scheduleDailySync(
+                            context = context,
+                            syncHour = syncHour,
+                            syncMinute = syncMinute,
+                            minLeadSeconds = 120L
+                        )
+                        DailySyncScheduler.enqueueBackgroundSyncNow(context, replaceExisting = true)
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error handling daily sync alarm", e)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
         val shiftId = intent.getStringExtra(AlarmScheduler.EXTRA_SHIFT_ID)
         val customAlarmId = intent.getIntExtra(AlarmScheduler.EXTRA_CUSTOM_ALARM_ID, -1)
         val reminderId = intent.getIntExtra(AlarmScheduler.EXTRA_REMINDER_ID, -1)
@@ -65,6 +93,10 @@ class AlarmReceiver : BroadcastReceiver() {
 
         // 4. Handle 1-hour Pre-Alarm silent notification
         if (isPreAlarm) {
+            if (alarmTime > 0L && alarmTime <= System.currentTimeMillis()) {
+                Log.i(TAG, "Skipping stale pre-alarm notification for past trigger: $alarmTime")
+                return
+            }
             // Do not show pre-alarm notification if this occurrence was already dismissed
             if (shiftId != null && DismissedAlarmStore.isShiftDismissed(context, shiftId)) {
                 Log.i(TAG, "Skipping pre-alarm notification for already dismissed shift: $shiftId")
@@ -115,6 +147,7 @@ class AlarmReceiver : BroadcastReceiver() {
         if (reminderId != -1) {
             scheduler.cancelReminder(reminderId)
         }
+        scheduler.cancelSnooze(shiftId, customAlarmId)
 
         cancelAlarmNotifications(context, shiftId, customAlarmId, reminderId)
 
@@ -214,7 +247,8 @@ class AlarmReceiver : BroadcastReceiver() {
             putExtra(AlarmScheduler.EXTRA_ALARM_TIME, snoozeTimeMillis)
             putExtra(AlarmScheduler.EXTRA_SNOOZE_ENABLED, true)
         }
-        val reqCode = shiftId?.hashCode() ?: (AlarmScheduler.CUSTOM_ALARM_REQ_OFFSET + customAlarmId)
+        val reqCode = shiftId?.hashCode()?.plus(AlarmScheduler.SNOOZE_SHIFT_OFFSET)
+            ?: (AlarmScheduler.SNOOZE_CUSTOM_OFFSET + customAlarmId)
         val pendingIntent = PendingIntent.getBroadcast(
             context,
             reqCode,
@@ -222,10 +256,20 @@ class AlarmReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val showAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val showAppPi = PendingIntent.getActivity(
+            context,
+            AlarmScheduler.SHOW_APP_REQ_CODE,
+            showAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val alarmManager = context.getSystemService(AlarmManager::class.java)
         try {
             alarmManager.setAlarmClock(
-                AlarmManager.AlarmClockInfo(snoozeTimeMillis, pendingIntent),
+                AlarmManager.AlarmClockInfo(snoozeTimeMillis, showAppPi),
                 pendingIntent
             )
         } catch (e: SecurityException) {
@@ -302,68 +346,6 @@ class AlarmReceiver : BroadcastReceiver() {
             .build()
 
         notificationManager.notify(baseId + 8_000_000, notification)
-    }
-
-    private fun showPreAlarmNotification(
-        context: Context,
-        title: String,
-        shiftId: String?,
-        customAlarmId: Int,
-        alarmTimeMillis: Long
-    ) {
-        val notificationManager = context.getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(
-            "PRE_ALARM_SILENT_CHANNEL",
-            "Upcoming Alarms",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            setSound(null, null)
-            enableVibration(false)
-            setShowBadge(true)
-        }
-        notificationManager.createNotificationChannel(channel)
-
-        val keyBase = shiftId?.hashCode() ?: customAlarmId
-        val dismissIntent = Intent(context, AlarmReceiver::class.java).apply {
-            action = ACTION_DISMISS_ALARM
-            putExtra(AlarmScheduler.EXTRA_SHIFT_ID, shiftId)
-            if (customAlarmId != -1) putExtra(AlarmScheduler.EXTRA_CUSTOM_ALARM_ID, customAlarmId)
-            putExtra(AlarmScheduler.EXTRA_ALARM_TIME, alarmTimeMillis)
-        }
-        val dismissPi = PendingIntent.getBroadcast(
-            context,
-            keyBase + 2_000_000,
-            dismissIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val openAppIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openAppPi = PendingIntent.getActivity(
-            context,
-            keyBase + 7_000_000,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val formattedTime = DateTimeFormatter.ofPattern("h:mm a").format(
-            LocalDateTime.ofInstant(Instant.ofEpochMilli(alarmTimeMillis), ZoneId.systemDefault())
-        )
-
-        val notification = NotificationCompat.Builder(context, "PRE_ALARM_SILENT_CHANNEL")
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("Upcoming Alarm: $title")
-            .setContentText("Alarm set for $formattedTime")
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(openAppPi)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissPi)
-            .setAutoCancel(true)
-            .setSilent(true)
-            .build()
-
-        val notifId = shiftId?.hashCode() ?: (customAlarmId + 1_000_000)
-        notificationManager.notify(notifId, notification)
     }
 
     private fun triggerAlarm(
@@ -445,7 +427,92 @@ class AlarmReceiver : BroadcastReceiver() {
         private const val TAG = "AlarmReceiver"
         const val ACTION_DISMISS_ALARM = "ACTION_DISMISS_ALARM"
         const val ACTION_SNOOZE_ALARM = "ACTION_SNOOZE_ALARM"
+        const val ACTION_DAILY_SYNC = "ACTION_DAILY_SYNC"
+        const val PRE_ALARM_CHANNEL_ID = "PRE_ALARM_UPCOMING_CHANNEL"
+        const val LEGACY_PRE_ALARM_CHANNEL_ID = "PRE_ALARM_SILENT_CHANNEL"
+        const val PRE_ALARM_DISMISS_REQ_OFFSET = 3_000_000
         const val RINGING_NOTIFICATION_ID = 1001
+
+        fun showPreAlarmNotification(
+            context: Context,
+            title: String,
+            shiftId: String?,
+            customAlarmId: Int,
+            alarmTimeMillis: Long
+        ) {
+            val notificationManager = context.getSystemService(NotificationManager::class.java)
+            if (!notificationManager.areNotificationsEnabled()) {
+                Log.w(TAG, "Cannot display 1-hour pre-alarm notification: notifications disabled by user")
+            }
+
+            runCatching { notificationManager.deleteNotificationChannel(LEGACY_PRE_ALARM_CHANNEL_ID) }
+
+            val channel = NotificationChannel(
+                PRE_ALARM_CHANNEL_ID,
+                "Upcoming Alarms",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Silent notification shown 1 hour before an alarm so you can dismiss it early"
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
+                setShowBadge(true)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+            }
+            notificationManager.createNotificationChannel(channel)
+
+            val keyBase = shiftId?.hashCode() ?: customAlarmId
+            val dismissIntent = Intent(context, AlarmReceiver::class.java).apply {
+                action = ACTION_DISMISS_ALARM
+                putExtra(AlarmScheduler.EXTRA_SHIFT_ID, shiftId)
+                if (customAlarmId != -1) putExtra(AlarmScheduler.EXTRA_CUSTOM_ALARM_ID, customAlarmId)
+                putExtra(AlarmScheduler.EXTRA_ALARM_TIME, alarmTimeMillis)
+            }
+            val dismissPi = PendingIntent.getBroadcast(
+                context,
+                keyBase + PRE_ALARM_DISMISS_REQ_OFFSET,
+                dismissIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val openAppIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openAppPi = PendingIntent.getActivity(
+                context,
+                keyBase + 7_000_000,
+                openAppIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val formattedTime = DateTimeFormatter.ofPattern("h:mm a").format(
+                LocalDateTime.ofInstant(Instant.ofEpochMilli(alarmTimeMillis), ZoneId.systemDefault())
+            )
+
+            val notification = NotificationCompat.Builder(context, PRE_ALARM_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle("Upcoming Alarm: $title")
+                .setContentText("Alarm set for $formattedTime")
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setSound(null)
+                .setVibrate(null)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setContentIntent(openAppPi)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", dismissPi)
+                .build()
+
+            val notifId = if (shiftId != null) {
+                AlarmScheduler.shiftNotificationId(shiftId)
+            } else {
+                AlarmScheduler.customAlarmNotificationId(customAlarmId)
+            }
+            notificationManager.notify(notifId, notification)
+        }
 
         fun showReminderNotification(context: Context, reminderId: Int, title: String) {
             val notificationManager = context.getSystemService(NotificationManager::class.java)
