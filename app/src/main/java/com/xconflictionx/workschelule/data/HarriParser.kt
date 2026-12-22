@@ -23,6 +23,7 @@ class HarriParser {
         val normalizedUrl = normalizeCalendarUrl(icsUrl)
         val request = Request.Builder()
             .url(normalizedUrl)
+            .header("User-Agent", "Google-Calendar-Importer")
             .header("Cache-Control", "no-cache")
             .build()
         client.newCall(request).execute().use { response ->
