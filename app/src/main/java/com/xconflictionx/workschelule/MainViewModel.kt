@@ -2,6 +2,8 @@ package com.xconflictionx.workschelule
 
 import android.app.Application
 import android.app.NotificationManager
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.ExistingWorkPolicy
@@ -18,6 +20,7 @@ import com.xconflictionx.workschelule.utils.AlarmReceiver
 import com.xconflictionx.workschelule.utils.AlarmScheduler
 import com.xconflictionx.workschelule.utils.DailySyncScheduler
 import com.xconflictionx.workschelule.utils.DismissedAlarmStore
+import com.xconflictionx.workschelule.utils.SpotifyPlaybackManager
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -99,6 +102,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _snoozeDurationMinutes = MutableStateFlow(5)
     val snoozeDurationMinutes: StateFlow<Int> = _snoozeDurationMinutes.asStateFlow()
 
+    private val _globalSnoozeEnabled = MutableStateFlow(true)
+    val globalSnoozeEnabled: StateFlow<Boolean> = _globalSnoozeEnabled.asStateFlow()
+
+    private val _spotifyAlarmEnabled = MutableStateFlow(false)
+    val spotifyAlarmEnabled: StateFlow<Boolean> = _spotifyAlarmEnabled.asStateFlow()
+
+    private val _spotifyKeepPlayingOnDismiss = MutableStateFlow(true)
+    val spotifyKeepPlayingOnDismiss: StateFlow<Boolean> = _spotifyKeepPlayingOnDismiss.asStateFlow()
+
+    private val _spotifyClientId = MutableStateFlow("")
+    val spotifyClientId: StateFlow<String> = _spotifyClientId.asStateFlow()
+
+    private val _spotifyConnected = MutableStateFlow(false)
+    val spotifyConnected: StateFlow<Boolean> = _spotifyConnected.asStateFlow()
+
+    private val _spotifyUserName = MutableStateFlow<String?>(null)
+    val spotifyUserName: StateFlow<String?> = _spotifyUserName.asStateFlow()
+
+    private val _spotifyStatusMessage = MutableStateFlow<String?>(null)
+    val spotifyStatusMessage: StateFlow<String?> = _spotifyStatusMessage.asStateFlow()
+
     private val _lastSyncTimeMillis = MutableStateFlow(0L)
     val lastSyncTimeMillis: StateFlow<Long> = _lastSyncTimeMillis.asStateFlow()
 
@@ -122,6 +146,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefs.silentEndHourFlow.collect { _silentEndHour.value = it } }
         viewModelScope.launch { prefs.silentEndMinuteFlow.collect { _silentEndMinute.value = it } }
         viewModelScope.launch { prefs.snoozeDurationMinutesFlow.collect { _snoozeDurationMinutes.value = it } }
+        viewModelScope.launch { prefs.globalSnoozeEnabledFlow.collect { _globalSnoozeEnabled.value = it } }
+        viewModelScope.launch { prefs.spotifyAlarmEnabledFlow.collect { _spotifyAlarmEnabled.value = it } }
+        viewModelScope.launch { prefs.spotifyKeepPlayingOnDismissFlow.collect { _spotifyKeepPlayingOnDismiss.value = it } }
+        viewModelScope.launch { prefs.spotifyClientIdFlow.collect { _spotifyClientId.value = it } }
+        viewModelScope.launch { prefs.spotifyAccessTokenFlow.collect { _spotifyConnected.value = !it.isNullOrBlank() } }
+        viewModelScope.launch { prefs.spotifyUserNameFlow.collect { _spotifyUserName.value = it } }
         viewModelScope.launch { prefs.lastSyncTimeMillisFlow.collect { _lastSyncTimeMillis.value = it } }
         viewModelScope.launch { prefs.lastSyncErrorFlow.collect { _lastSyncError.value = it } }
         viewModelScope.launch {
@@ -245,6 +275,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateSnoozeDurationMinutes(minutes: Int) {
         viewModelScope.launch { prefs.setSnoozeDurationMinutes(minutes.coerceIn(1, 60)) }
+    }
+
+    fun updateGlobalSnoozeEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setGlobalSnoozeEnabled(enabled) }
+    }
+
+    fun updateSpotifyAlarmEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setSpotifyAlarmEnabled(enabled) }
+    }
+
+    fun updateSpotifyKeepPlayingOnDismiss(keepPlaying: Boolean) {
+        viewModelScope.launch { prefs.setSpotifyKeepPlayingOnDismiss(keepPlaying) }
+    }
+
+    fun updateSpotifyClientId(clientId: String) {
+        viewModelScope.launch { prefs.setSpotifyClientId(clientId) }
+    }
+
+    fun startSpotifyLogin(context: Context, clientId: String) {
+        val trimmed = clientId.trim()
+        if (trimmed.isBlank()) {
+            _spotifyStatusMessage.value = "Enter your Spotify Client ID first."
+            return
+        }
+        viewModelScope.launch {
+            _spotifyStatusMessage.value = null
+            val intent = SpotifyPlaybackManager.createAuthIntent(prefs, trimmed)
+            runCatching { context.startActivity(intent) }
+                .onFailure { e -> _spotifyStatusMessage.value = "Could not open browser: ${e.message}" }
+        }
+    }
+
+    fun handleSpotifyAuthCallback(uri: Uri) {
+        viewModelScope.launch {
+            _spotifyStatusMessage.value = "Completing Spotify login..."
+            val result = SpotifyPlaybackManager.handleAuthCallback(uri, prefs)
+            _spotifyStatusMessage.value = result.fold(
+                onSuccess = { name -> "Connected to Spotify as $name" },
+                onFailure = { e -> e.message ?: "Spotify login failed" }
+            )
+        }
+    }
+
+    fun disconnectSpotify() {
+        viewModelScope.launch {
+            prefs.clearSpotifyAuth()
+            _spotifyStatusMessage.value = "Disconnected Spotify Web API."
+        }
+    }
+
+    fun testSpotifyAlarm() {
+        viewModelScope.launch {
+            _spotifyStatusMessage.value = "Testing Spotify resume (local-first)..."
+            val started = SpotifyPlaybackManager.resumePlaybackLocalFirst(getApplication(), prefs)
+            _spotifyStatusMessage.value = if (started) {
+                "Spotify resumed successfully in the background!"
+            } else {
+                "Spotify did not start. Alarms will automatically fall back to your alarm tone."
+            }
+        }
     }
 
     fun toggleShiftAlarm(shift: ShiftEntity, enabled: Boolean) {

@@ -32,7 +32,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent == null || !intent.getBooleanExtra("EXTRA_NAVIGATE_REMINDERS", false)) return
+        if (intent == null) return
+        val data = intent.data
+        if (data != null && data.scheme == "workschedule" && data.host == "spotify-callback") {
+            viewModel.handleSpotifyAuthCallback(data)
+            return
+        }
+        if (!intent.getBooleanExtra("EXTRA_NAVIGATE_REMINDERS", false)) return
         val reminderId = intent.getIntExtra("EXTRA_EDIT_REMINDER_ID", -1)
         if (reminderId != -1) {
             getSystemService(NotificationManager::class.java).cancel(reminderId + 2_000_000)

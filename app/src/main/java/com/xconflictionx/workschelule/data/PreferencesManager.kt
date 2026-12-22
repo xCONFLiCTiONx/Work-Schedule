@@ -34,6 +34,15 @@ class PreferencesManager(private val context: Context) {
         val SILENT_END_HOUR = intPreferencesKey("silent_end_hour")
         val SILENT_END_MINUTE = intPreferencesKey("silent_end_minute")
         val SNOOZE_DURATION_MINUTES = intPreferencesKey("snooze_duration_minutes")
+        val GLOBAL_SNOOZE_ENABLED = booleanPreferencesKey("global_snooze_enabled")
+        val SPOTIFY_ALARM_ENABLED = booleanPreferencesKey("spotify_alarm_enabled")
+        val SPOTIFY_KEEP_PLAYING_ON_DISMISS = booleanPreferencesKey("spotify_keep_playing_on_dismiss")
+        val SPOTIFY_CLIENT_ID = stringPreferencesKey("spotify_client_id")
+        val SPOTIFY_ACCESS_TOKEN = stringPreferencesKey("spotify_access_token")
+        val SPOTIFY_REFRESH_TOKEN = stringPreferencesKey("spotify_refresh_token")
+        val SPOTIFY_TOKEN_EXPIRES_AT = longPreferencesKey("spotify_token_expires_at")
+        val SPOTIFY_PKCE_VERIFIER = stringPreferencesKey("spotify_pkce_verifier")
+        val SPOTIFY_USER_NAME = stringPreferencesKey("spotify_user_name")
     }
 
     val icsLinkFlow: Flow<String?> = context.dataStore.data.map { it[ICS_LINK] }
@@ -54,6 +63,15 @@ class PreferencesManager(private val context: Context) {
     val silentEndHourFlow: Flow<Int> = context.dataStore.data.map { it[SILENT_END_HOUR] ?: 6 }
     val silentEndMinuteFlow: Flow<Int> = context.dataStore.data.map { it[SILENT_END_MINUTE] ?: 0 }
     val snoozeDurationMinutesFlow: Flow<Int> = context.dataStore.data.map { it[SNOOZE_DURATION_MINUTES] ?: 5 }
+    val globalSnoozeEnabledFlow: Flow<Boolean> = context.dataStore.data.map { it[GLOBAL_SNOOZE_ENABLED] ?: true }
+    val spotifyAlarmEnabledFlow: Flow<Boolean> = context.dataStore.data.map { it[SPOTIFY_ALARM_ENABLED] ?: false }
+    val spotifyKeepPlayingOnDismissFlow: Flow<Boolean> = context.dataStore.data.map { it[SPOTIFY_KEEP_PLAYING_ON_DISMISS] ?: true }
+    val spotifyClientIdFlow: Flow<String> = context.dataStore.data.map { it[SPOTIFY_CLIENT_ID] ?: "" }
+    val spotifyAccessTokenFlow: Flow<String?> = context.dataStore.data.map { it[SPOTIFY_ACCESS_TOKEN] }
+    val spotifyRefreshTokenFlow: Flow<String?> = context.dataStore.data.map { it[SPOTIFY_REFRESH_TOKEN] }
+    val spotifyTokenExpiresAtFlow: Flow<Long> = context.dataStore.data.map { it[SPOTIFY_TOKEN_EXPIRES_AT] ?: 0L }
+    val spotifyPkceVerifierFlow: Flow<String?> = context.dataStore.data.map { it[SPOTIFY_PKCE_VERIFIER] }
+    val spotifyUserNameFlow: Flow<String?> = context.dataStore.data.map { it[SPOTIFY_USER_NAME] }
 
     suspend fun setIcsLink(link: String) {
         context.dataStore.edit { it[ICS_LINK] = link }
@@ -125,5 +143,54 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setSnoozeDurationMinutes(minutes: Int) {
         context.dataStore.edit { it[SNOOZE_DURATION_MINUTES] = minutes }
+    }
+
+    suspend fun setGlobalSnoozeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[GLOBAL_SNOOZE_ENABLED] = enabled }
+    }
+
+    suspend fun setSpotifyAlarmEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[SPOTIFY_ALARM_ENABLED] = enabled }
+    }
+
+    suspend fun setSpotifyKeepPlayingOnDismiss(keepPlaying: Boolean) {
+        context.dataStore.edit { it[SPOTIFY_KEEP_PLAYING_ON_DISMISS] = keepPlaying }
+    }
+
+    suspend fun setSpotifyClientId(clientId: String) {
+        context.dataStore.edit { it[SPOTIFY_CLIENT_ID] = clientId.trim() }
+    }
+
+    suspend fun setSpotifyPkceVerifier(verifier: String) {
+        context.dataStore.edit { it[SPOTIFY_PKCE_VERIFIER] = verifier }
+    }
+
+    suspend fun saveSpotifyTokens(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAtMillis: Long,
+        userName: String? = null
+    ) {
+        context.dataStore.edit {
+            it[SPOTIFY_ACCESS_TOKEN] = accessToken
+            if (!refreshToken.isNullOrBlank()) {
+                it[SPOTIFY_REFRESH_TOKEN] = refreshToken
+            }
+            it[SPOTIFY_TOKEN_EXPIRES_AT] = expiresAtMillis
+            if (userName != null) {
+                it[SPOTIFY_USER_NAME] = userName
+            }
+            it.remove(SPOTIFY_PKCE_VERIFIER)
+        }
+    }
+
+    suspend fun clearSpotifyAuth() {
+        context.dataStore.edit {
+            it.remove(SPOTIFY_ACCESS_TOKEN)
+            it.remove(SPOTIFY_REFRESH_TOKEN)
+            it.remove(SPOTIFY_TOKEN_EXPIRES_AT)
+            it.remove(SPOTIFY_PKCE_VERIFIER)
+            it.remove(SPOTIFY_USER_NAME)
+        }
     }
 }

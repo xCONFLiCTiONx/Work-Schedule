@@ -39,6 +39,9 @@ import com.xconflictionx.workschelule.data.PreferencesManager
 import com.xconflictionx.workschelule.ui.theme.WorkScheluleTheme
 import com.xconflictionx.workschelule.utils.AlarmReceiver
 import com.xconflictionx.workschelule.utils.AlarmScheduler
+import com.xconflictionx.workschelule.utils.SpotifyPlaybackManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -48,6 +51,9 @@ class AlarmActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
+    private var playingViaSpotify: Boolean = false
+    private var keepSpotifyOnDestroy: Boolean = false
+    private var resolvedSnoozeEnabled: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,15 +68,24 @@ class AlarmActivity : ComponentActivity() {
         val shiftId = intent.getStringExtra(AlarmScheduler.EXTRA_SHIFT_ID)
         val customAlarmId = intent.getIntExtra(AlarmScheduler.EXTRA_CUSTOM_ALARM_ID, -1)
             .takeIf { intent.hasExtra(AlarmScheduler.EXTRA_CUSTOM_ALARM_ID) && it != -1 }
-        val snoozeEnabled = intent.getBooleanExtra(AlarmScheduler.EXTRA_SNOOZE_ENABLED, false)
+        val intentSnoozeEnabled = intent.getBooleanExtra(AlarmScheduler.EXTRA_SNOOZE_ENABLED, false)
+        resolvedSnoozeEnabled = if (customAlarmId != null) {
+            intentSnoozeEnabled
+        } else {
+            viewModel.globalSnoozeEnabled.value
+        }
 
         cancelNotifications(shiftId, customAlarmId)
 
         // Start sound & vibration respecting silent window
         lifecycleScope.launch {
             val prefs = PreferencesManager(applicationContext)
+            if (customAlarmId == null) {
+                resolvedSnoozeEnabled = prefs.globalSnoozeEnabledFlow.first()
+            }
             val soundUri = prefs.alarmSoundUriFlow.first()
             val vibrate = prefs.vibrationEnabledFlow.first()
+            val spotifyEnabled = prefs.spotifyAlarmEnabledFlow.first()
             val silentEnabled = prefs.silentWindowEnabledFlow.first()
             var isMuted = false
             if (silentEnabled) {
@@ -84,11 +99,21 @@ class AlarmActivity : ComponentActivity() {
                 }
             }
             if (!isMuted) {
-                playAlarmSound(soundUri)
                 if (vibrate) {
                     val vib = getSystemService(Vibrator::class.java)
                     vibrator = vib
                     vib?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 500), 0))
+                }
+                if (spotifyEnabled) {
+                    val spotifyStarted = SpotifyPlaybackManager.resumePlaybackLocalFirst(applicationContext, prefs)
+                    if (spotifyStarted) {
+                        playingViaSpotify = true
+                    } else {
+                        Log.w(TAG, "Spotify unavailable or failed to start; falling back to alarm tone")
+                        playAlarmSound(soundUri)
+                    }
+                } else {
+                    playAlarmSound(soundUri)
                 }
             }
         }
@@ -100,7 +125,8 @@ class AlarmActivity : ComponentActivity() {
             Log.i(TAG, "Alarm auto-silenced after 10m to prevent battery drain")
             postMissedAlarmNotification(title)
             cancelNotifications(shiftId, customAlarmId)
-            stopAlarmPlayback()
+            keepSpotifyOnDestroy = false
+            stopAlarmPlayback(pauseSpotify = true)
             viewModel.dismissAlarm(shiftId, customAlarmId)
             finish()
         }
@@ -108,23 +134,34 @@ class AlarmActivity : ComponentActivity() {
         setContent {
             WorkScheluleTheme {
                 val snoozeMinutes by viewModel.snoozeDurationMinutes.collectAsState()
+                val globalSnoozeEnabled by viewModel.globalSnoozeEnabled.collectAsState()
+                val effectiveSnoozeEnabled = if (customAlarmId != null) {
+                    intentSnoozeEnabled
+                } else {
+                    globalSnoozeEnabled
+                }
+                resolvedSnoozeEnabled = effectiveSnoozeEnabled
+
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
                     AlarmScreen(
                         title = title,
-                        snoozeEnabled = snoozeEnabled,
+                        snoozeEnabled = effectiveSnoozeEnabled,
                         snoozeMinutes = snoozeMinutes,
                         onDismiss = {
                             cancelNotifications(shiftId, customAlarmId)
-                            stopAlarmPlayback()
+                            val keepPlaying = playingViaSpotify && viewModel.spotifyKeepPlayingOnDismiss.value
+                            keepSpotifyOnDestroy = keepPlaying
+                            stopAlarmPlayback(pauseSpotify = !keepPlaying)
                             viewModel.dismissAlarm(shiftId, customAlarmId)
                             finish()
                         },
                         onSnooze = {
                             cancelNotifications(shiftId, customAlarmId)
-                            stopAlarmPlayback()
+                            keepSpotifyOnDestroy = false
+                            stopAlarmPlayback(pauseSpotify = true)
                             sendSnoozeBroadcast(title, shiftId, customAlarmId, snoozeMinutes)
                             finish()
                         }
@@ -135,7 +172,7 @@ class AlarmActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        stopAlarmPlayback()
+        stopAlarmPlayback(pauseSpotify = !keepSpotifyOnDestroy)
         val shiftId = intent.getStringExtra(AlarmScheduler.EXTRA_SHIFT_ID)
         val customAlarmId = intent.getIntExtra(AlarmScheduler.EXTRA_CUSTOM_ALARM_ID, -1)
             .takeIf { intent.hasExtra(AlarmScheduler.EXTRA_CUSTOM_ALARM_ID) && it != -1 }
@@ -151,13 +188,17 @@ class AlarmActivity : ComponentActivity() {
         val shiftId = intent.getStringExtra(AlarmScheduler.EXTRA_SHIFT_ID)
         val customAlarmId = intent.getIntExtra(AlarmScheduler.EXTRA_CUSTOM_ALARM_ID, -1)
             .takeIf { intent.hasExtra(AlarmScheduler.EXTRA_CUSTOM_ALARM_ID) && it != -1 }
-        val snoozeEnabled = intent.getBooleanExtra(AlarmScheduler.EXTRA_SNOOZE_ENABLED, false)
+        val snoozeEnabled = resolvedSnoozeEnabled
 
         cancelNotifications(shiftId, customAlarmId)
-        stopAlarmPlayback()
         if (snoozeEnabled) {
+            keepSpotifyOnDestroy = false
+            stopAlarmPlayback(pauseSpotify = true)
             sendSnoozeBroadcast(title, shiftId, customAlarmId, viewModel.snoozeDurationMinutes.value)
         } else {
+            val keepPlaying = playingViaSpotify && viewModel.spotifyKeepPlayingOnDismiss.value
+            keepSpotifyOnDestroy = keepPlaying
+            stopAlarmPlayback(pauseSpotify = !keepPlaying)
             viewModel.dismissAlarm(shiftId, customAlarmId)
         }
         finish()
@@ -204,13 +245,20 @@ class AlarmActivity : ComponentActivity() {
         }
     }
 
-    private fun stopAlarmPlayback() {
+    private fun stopAlarmPlayback(pauseSpotify: Boolean = true) {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         runCatching { mediaPlayer?.stop() }
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null
         vibrator?.cancel()
         vibrator = null
+        if (playingViaSpotify && pauseSpotify) {
+            playingViaSpotify = false
+            val appCtx = applicationContext
+            CoroutineScope(Dispatchers.IO).launch {
+                SpotifyPlaybackManager.pausePlayback(appCtx, PreferencesManager(appCtx))
+            }
+        }
     }
 
     private fun cancelNotifications(shiftId: String?, customAlarmId: Int?) {

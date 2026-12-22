@@ -88,6 +88,7 @@ import com.xconflictionx.workschelule.MainViewModel
 import com.xconflictionx.workschelule.data.CustomAlarmEntity
 import com.xconflictionx.workschelule.data.ShiftEntity
 import com.xconflictionx.workschelule.utils.DailySyncScheduler
+import com.xconflictionx.workschelule.utils.SpotifyPlaybackManager
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -246,8 +247,10 @@ fun MainScreen(viewModel: MainViewModel) {
     }
 
     if (showAlarmDialog) {
+        val globalSnoozeEnabled by viewModel.globalSnoozeEnabled.collectAsState()
         AddEditAlarmDialog(
             existing = editingAlarm,
+            defaultSnoozeEnabled = globalSnoozeEnabled,
             onDismiss = { showAlarmDialog = false },
             onSave = { label, hour, minute, days, dateMillis, snooze ->
                 viewModel.saveCustomAlarm(
@@ -543,6 +546,7 @@ private fun CustomAlarmCard(
 @Composable
 private fun AddEditAlarmDialog(
     existing: CustomAlarmEntity?,
+    defaultSnoozeEnabled: Boolean,
     onDismiss: () -> Unit,
     onSave: (label: String, hour: Int, minute: Int, daysOfWeek: String, dateMillis: Long?, snooze: Boolean) -> Unit
 ) {
@@ -554,7 +558,7 @@ private fun AddEditAlarmDialog(
     var hour by remember { mutableIntStateOf(existing?.hour ?: 7) }
     var minute by remember { mutableIntStateOf(existing?.minute ?: 0) }
     var repeatWeekly by remember { mutableStateOf(existing?.daysOfWeek?.isNotEmpty() == true) }
-    var snoozeEnabled by remember { mutableStateOf(existing?.isSnoozeEnabled ?: true) }
+    var snoozeEnabled by remember { mutableStateOf(existing?.isSnoozeEnabled ?: defaultSnoozeEnabled) }
     var selectedDate by remember {
         mutableStateOf(
             existing?.dateMillis?.let {
@@ -741,6 +745,15 @@ private fun SettingsTab(
     val silentEndHour by viewModel.silentEndHour.collectAsState()
     val silentEndMinute by viewModel.silentEndMinute.collectAsState()
     val snoozeDuration by viewModel.snoozeDurationMinutes.collectAsState()
+    val globalSnoozeEnabled by viewModel.globalSnoozeEnabled.collectAsState()
+    val spotifyAlarmEnabled by viewModel.spotifyAlarmEnabled.collectAsState()
+    val spotifyKeepPlaying by viewModel.spotifyKeepPlayingOnDismiss.collectAsState()
+    val savedSpotifyClientId by viewModel.spotifyClientId.collectAsState()
+    var spotifyClientIdInput by remember(savedSpotifyClientId) { mutableStateOf(savedSpotifyClientId) }
+    val spotifyConnected by viewModel.spotifyConnected.collectAsState()
+    val spotifyUserName by viewModel.spotifyUserName.collectAsState()
+    val spotifyStatusMessage by viewModel.spotifyStatusMessage.collectAsState()
+    val isSpotifyInstalled = remember { SpotifyPlaybackManager.isSpotifyInstalled(context) }
 
     Column(
         modifier = modifier
@@ -964,6 +977,27 @@ private fun SettingsTab(
                     modifier = Modifier.width(110.dp)
                 )
             }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Disable Snooze Globally", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "Turns off snooze for shift alarms and new alarms. Individual alarms with Snooze enabled will still work.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = !globalSnoozeEnabled,
+                    onCheckedChange = { disabled -> viewModel.updateGlobalSnoozeEnabled(!disabled) }
+                )
+            }
         }
 
         // Alarm Sound
@@ -977,7 +1011,7 @@ private fun SettingsTab(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Alarm Tone", style = MaterialTheme.typography.titleSmall)
+                    Text("Fallback Alarm Tone", style = MaterialTheme.typography.titleSmall)
                     Text(
                         alarmSoundName,
                         style = MaterialTheme.typography.bodySmall,
@@ -999,6 +1033,112 @@ private fun SettingsTab(
                     checked = vibrationEnabled,
                     onCheckedChange = viewModel::updateVibrationEnabled
                 )
+            }
+
+            HorizontalDivider()
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Use Spotify as Alarm Sound", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (isSpotifyInstalled) {
+                            "Resumes your last Spotify track in the background (local-first, supports downloaded songs). Falls back to alarm tone if unavailable."
+                        } else {
+                            "Spotify app not detected. Install Spotify or connect the Web API below."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = spotifyAlarmEnabled,
+                    onCheckedChange = viewModel::updateSpotifyAlarmEnabled
+                )
+            }
+
+            if (spotifyAlarmEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Keep Playing After Dismiss", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Keep Spotify playing when you dismiss an alarm (still pauses on Snooze).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = spotifyKeepPlaying,
+                        onCheckedChange = viewModel::updateSpotifyKeepPlayingOnDismiss
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.testSpotifyAlarm() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Test Spotify Resume")
+                }
+
+                HorizontalDivider()
+
+                Text(
+                    text = if (spotifyConnected) {
+                        "Spotify Web API: Connected${spotifyUserName?.let { " as $it" } ?: ""}"
+                    } else {
+                        "Spotify Web API Login (Optional Fallback)"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (spotifyConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Local-first playback works without login. Connect your Spotify account for cloud API fallback (Redirect URI: ${SpotifyPlaybackManager.REDIRECT_URI}).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = spotifyClientIdInput,
+                    onValueChange = {
+                        spotifyClientIdInput = it
+                        viewModel.updateSpotifyClientId(it)
+                    },
+                    label = { Text("Spotify Client ID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { viewModel.startSpotifyLogin(context, spotifyClientIdInput) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (spotifyConnected) "Reconnect Spotify" else "Login with Spotify")
+                    }
+                    if (spotifyConnected) {
+                        OutlinedButton(onClick = { viewModel.disconnectSpotify() }) {
+                            Text("Disconnect")
+                        }
+                    }
+                }
+
+                if (!spotifyStatusMessage.isNullOrBlank()) {
+                    Text(
+                        text = spotifyStatusMessage!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
 
