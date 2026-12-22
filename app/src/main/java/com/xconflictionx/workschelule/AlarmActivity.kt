@@ -16,23 +16,47 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AlarmOff
+import androidx.compose.material.icons.filled.Snooze
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.lifecycleScope
 import com.xconflictionx.workschelule.data.PreferencesManager
@@ -45,7 +69,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 class AlarmActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -57,12 +83,22 @@ class AlarmActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
         }
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.addFlags(
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            window.attributes = window.attributes.apply {
+                blurBehindRadius = 56
+            }
+        }
 
         val title = intent.getStringExtra(AlarmScheduler.EXTRA_TITLE) ?: "Work"
         val shiftId = intent.getStringExtra(AlarmScheduler.EXTRA_SHIFT_ID)
@@ -142,31 +178,26 @@ class AlarmActivity : ComponentActivity() {
                 }
                 resolvedSnoozeEnabled = effectiveSnoozeEnabled
 
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    AlarmScreen(
-                        title = title,
-                        snoozeEnabled = effectiveSnoozeEnabled,
-                        snoozeMinutes = snoozeMinutes,
-                        onDismiss = {
-                            cancelNotifications(shiftId, customAlarmId)
-                            val keepPlaying = playingViaSpotify && viewModel.spotifyKeepPlayingOnDismiss.value
-                            keepSpotifyOnDestroy = keepPlaying
-                            stopAlarmPlayback(pauseSpotify = !keepPlaying)
-                            viewModel.dismissAlarm(shiftId, customAlarmId)
-                            finish()
-                        },
-                        onSnooze = {
-                            cancelNotifications(shiftId, customAlarmId)
-                            keepSpotifyOnDestroy = false
-                            stopAlarmPlayback(pauseSpotify = true)
-                            sendSnoozeBroadcast(title, shiftId, customAlarmId, snoozeMinutes)
-                            finish()
-                        }
-                    )
-                }
+                AlarmScreen(
+                    title = title,
+                    snoozeEnabled = effectiveSnoozeEnabled,
+                    snoozeMinutes = snoozeMinutes,
+                    onDismiss = {
+                        cancelNotifications(shiftId, customAlarmId)
+                        val keepPlaying = playingViaSpotify && viewModel.spotifyKeepPlayingOnDismiss.value
+                        keepSpotifyOnDestroy = keepPlaying
+                        stopAlarmPlayback(pauseSpotify = !keepPlaying)
+                        viewModel.dismissAlarm(shiftId, customAlarmId)
+                        finish()
+                    },
+                    onSnooze = {
+                        cancelNotifications(shiftId, customAlarmId)
+                        keepSpotifyOnDestroy = false
+                        stopAlarmPlayback(pauseSpotify = true)
+                        sendSnoozeBroadcast(title, shiftId, customAlarmId, snoozeMinutes)
+                        finish()
+                    }
+                )
             }
         }
     }
@@ -306,37 +337,196 @@ fun AlarmScreen(
     onDismiss: () -> Unit,
     onSnooze: () -> Unit
 ) {
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(32.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.displayLarge
-        )
-        Button(
-            onClick = onDismiss,
-            modifier = Modifier
-                .fillMaxWidth(0.8f)
-                .height(80.dp)
-        ) {
-            Text(
-                text = "DISMISS",
-                style = MaterialTheme.typography.headlineMedium
-            )
+    var currentTime by remember { mutableStateOf(LocalTime.now()) }
+    val timeFormatter = remember { DateTimeFormatter.ofPattern("h:mm") }
+    val amPmFormatter = remember { DateTimeFormatter.ofPattern("a") }
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("EEEE, MMM d") }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTime = LocalTime.now()
+            delay(1000L)
         }
-        if (snoozeEnabled) {
-            OutlinedButton(
-                onClick = onSnooze,
-                modifier = Modifier
-                    .fillMaxWidth(0.8f)
-                    .height(60.dp)
+    }
+
+    // Dimmed translucent scrim over the blurred wallpaper
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = 0.42f),
+                        Color.Black.copy(alpha = 0.56f),
+                        Color.Black.copy(alpha = 0.72f)
+                    )
+                )
+            )
+            .systemBarsPadding()
+            .padding(horizontal = 28.dp, vertical = 40.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top: Date + Live Clock + Alarm Title
+            Column(
+                modifier = Modifier.padding(top = 48.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "SNOOZE (${snoozeMinutes}m)",
-                    style = MaterialTheme.typography.titleLarge
+                    text = dateFormatter.format(LocalDate.now()).uppercase(),
+                    style = MaterialTheme.typography.labelLarge,
+                    letterSpacing = 2.sp,
+                    color = Color.White.copy(alpha = 0.75f)
                 )
+
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = timeFormatter.format(currentTime),
+                        fontSize = 84.sp,
+                        fontWeight = FontWeight.Light,
+                        letterSpacing = (-2).sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = amPmFormatter.format(currentTime),
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.padding(bottom = 16.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Frosted pill for alarm label
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(50)
+                        )
+                        .padding(horizontal = 22.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            // Bottom: Frosted Glass Dismiss + Optional Glass Snooze
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                // Main Frosted Glass Dismiss Button
+                val dismissShape = RoundedCornerShape(32.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(84.dp)
+                        .clip(dismissShape)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.28f),
+                                    Color.White.copy(alpha = 0.12f)
+                                )
+                            )
+                        )
+                        .border(
+                            width = 1.5.dp,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.65f),
+                                    Color.White.copy(alpha = 0.18f)
+                                )
+                            ),
+                            shape = dismissShape
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(color = Color.White),
+                            onClick = onDismiss
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AlarmOff,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Text(
+                            text = "DISMISS",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 2.sp,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                if (snoozeEnabled) {
+                    val snoozeShape = RoundedCornerShape(24.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.75f)
+                            .height(58.dp)
+                            .clip(snoozeShape)
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .border(
+                                width = 1.dp,
+                                color = Color.White.copy(alpha = 0.28f),
+                                shape = snoozeShape
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(color = Color.White),
+                                onClick = onSnooze
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Snooze,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.9f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "SNOOZE (${snoozeMinutes}m)",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 1.sp,
+                                color = Color.White.copy(alpha = 0.92f)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

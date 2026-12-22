@@ -64,7 +64,7 @@
             android:noHistory="true"
             android:showOnLockScreen="true"
             android:showWhenLocked="true"
-            android:theme="@style/Theme.WorkSchelule"
+            android:theme="@style/Theme.WorkSchelule.Alarm"
             android:turnScreenOn="true" />
 
         <receiver
