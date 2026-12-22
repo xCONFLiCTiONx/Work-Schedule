@@ -5,7 +5,10 @@ import android.app.Activity
 import android.app.AlarmManager
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.widget.Toast
 import android.content.pm.PackageManager
 import android.media.RingtoneManager
 import android.net.Uri
@@ -1099,7 +1102,7 @@ private fun SettingsTab(
                     color = if (spotifyConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Local-first playback works without login. Connect your Spotify account for cloud API fallback (Redirect URI: ${SpotifyPlaybackManager.REDIRECT_URI}).",
+                    text = "Local-first playback works without login. For cloud API fallback, create a free app on Spotify Developer Dashboard using Redirect URI: ${SpotifyPlaybackManager.REDIRECT_URI}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1111,21 +1114,51 @@ private fun SettingsTab(
                         viewModel.updateSpotifyClientId(it)
                     },
                     label = { Text("Spotify Client ID") },
+                    placeholder = { Text("Paste Client ID here") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                val hasClientId = spotifyClientIdInput.isNotBlank()
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = { viewModel.startSpotifyLogin(context, spotifyClientIdInput) },
+                        onClick = {
+                            if (!hasClientId) {
+                                val dashboardIntent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://developer.spotify.com/dashboard")
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                runCatching { context.startActivity(dashboardIntent) }
+                            } else {
+                                viewModel.startSpotifyLogin(context, spotifyClientIdInput)
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(if (spotifyConnected) "Reconnect Spotify" else "Login with Spotify")
+                        Text(
+                            when {
+                                !hasClientId -> "Get Spotify Client ID"
+                                spotifyConnected -> "Reconnect Spotify"
+                                else -> "Login with Spotify"
+                            }
+                        )
                     }
-                    if (spotifyConnected) {
+                    if (!hasClientId) {
+                        OutlinedButton(onClick = {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard.setPrimaryClip(
+                                ClipData.newPlainText("Spotify Redirect URI", SpotifyPlaybackManager.REDIRECT_URI)
+                            )
+                            Toast.makeText(context, "Redirect URI copied", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Text("Copy URI")
+                        }
+                    } else if (spotifyConnected) {
                         OutlinedButton(onClick = { viewModel.disconnectSpotify() }) {
                             Text("Disconnect")
                         }
