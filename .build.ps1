@@ -91,7 +91,7 @@ function Select-TargetDevice {
     }
 
     if ($devices.Count -eq 0) {
-        throw 'No connected Android device or emulator found. Connect a device (or start an emulator), or pass -BuildOnly to only build the APK.'
+        return $null
     }
 
     if ($devices.Count -gt 1) {
@@ -127,9 +127,23 @@ try {
     $targetDevice = $null
     if ($doInstall -or $doLaunch) {
         Write-Step 'Checking connected Android device'
-        $adbPath = Resolve-AdbPath
-        $targetDevice = Select-TargetDevice -AdbPath $adbPath -RequestedDevice $Device
-        Write-Success "Target device: $targetDevice"
+        try {
+            $adbPath = Resolve-AdbPath
+            $targetDevice = Select-TargetDevice -AdbPath $adbPath -RequestedDevice $Device
+        } catch {
+            if ($Device -or $Install -or $Launch -or $Run) {
+                throw
+            }
+            Write-Info "ADB check skipped: $($_.Exception.Message)"
+        }
+
+        if ($targetDevice) {
+            Write-Success "Target device: $targetDevice"
+        } else {
+            Write-Info 'No connected Android device found; will build APK only.'
+            $doInstall = $false
+            $doLaunch = $false
+        }
     }
 
     $gradleTasks = @()
