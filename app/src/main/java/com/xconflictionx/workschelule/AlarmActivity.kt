@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
@@ -142,11 +143,13 @@ class AlarmActivity : ComponentActivity() {
                 }
                 if (spotifyEnabled) {
                     val spotifyStarted = SpotifyPlaybackManager.resumePlaybackLocalFirst(applicationContext, prefs)
+                    if (isFinishing || isDestroyed) return@launch
                     if (spotifyStarted) {
                         playingViaSpotify = true
                     } else {
-                        Log.w(TAG, "Spotify unavailable or failed to start; falling back to alarm tone")
+                        Log.w(TAG, "Spotify unavailable or slow to start; falling back to alarm tone")
                         playAlarmSound(soundUri)
+                        watchForLateSpotifyPlayback()
                     }
                 } else {
                     playAlarmSound(soundUri)
@@ -272,6 +275,23 @@ class AlarmActivity : ComponentActivity() {
             Log.e(TAG, "Error playing alarm sound", e)
             if (!uriString.isNullOrEmpty()) {
                 playAlarmSound(null)
+            }
+        }
+    }
+
+    private fun watchForLateSpotifyPlayback() {
+        val audioManager = getSystemService(AudioManager::class.java) ?: return
+        lifecycleScope.launch {
+            while (!isFinishing && !isDestroyed && mediaPlayer != null && !playingViaSpotify) {
+                delay(300L)
+                if (audioManager.isMusicActive) {
+                    Log.i(TAG, "Spotify started playing after fallback; stopping backup alarm tone")
+                    runCatching { mediaPlayer?.stop() }
+                    runCatching { mediaPlayer?.release() }
+                    mediaPlayer = null
+                    playingViaSpotify = true
+                    break
+                }
             }
         }
     }

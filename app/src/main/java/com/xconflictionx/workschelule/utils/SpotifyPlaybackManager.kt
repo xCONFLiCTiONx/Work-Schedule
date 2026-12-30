@@ -130,7 +130,7 @@ object SpotifyPlaybackManager {
     /**
      * Local-first smart Spotify resume:
      * 1. Sends targeted MEDIA_PLAY to the installed Spotify app in the background (no UI opened, works offline with downloaded songs).
-     * 2. If not playing after 2.5s and Spotify Web API is connected, calls PUT /v1/me/player/play.
+     * 2. If not playing after 5s and Spotify Web API is connected, calls PUT /v1/me/player/play and waits up to 5s.
      * 3. Returns true if audio playback actually started, false so the caller can fall back to the alarm tone.
      */
     suspend fun resumePlaybackLocalFirst(context: Context, prefs: PreferencesManager): Boolean =
@@ -155,7 +155,7 @@ object SpotifyPlaybackManager {
             if (isSpotifyInstalled(context)) {
                 Log.i(TAG, "Attempting local-first Spotify resume via media button")
                 sendMediaKeyToSpotify(context, audioManager, KeyEvent.KEYCODE_MEDIA_PLAY)
-                if (waitForMusicActive(audioManager, timeoutMs = 2500L)) {
+                if (waitForMusicActive(audioManager, timeoutMs = 5000L)) {
                     Log.i(TAG, "Spotify resumed locally (background)")
                     return@withContext true
                 }
@@ -166,7 +166,7 @@ object SpotifyPlaybackManager {
             if (!token.isNullOrBlank()) {
                 Log.i(TAG, "Attempting Spotify Web API resume")
                 val apiSuccess = playViaWebApi(token)
-                if (apiSuccess && waitForMusicActive(audioManager, timeoutMs = 2500L)) {
+                if (apiSuccess && waitForMusicActive(audioManager, timeoutMs = 5000L)) {
                     Log.i(TAG, "Spotify resumed via Web API")
                     return@withContext true
                 }
